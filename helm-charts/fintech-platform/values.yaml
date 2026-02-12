@@ -1,0 +1,276 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# FinTech Platform - Base Values
+# ═══════════════════════════════════════════════════════════════════════════════
+
+global:
+  environment: dev
+  
+  image:
+    registry: "123456789.dkr.ecr.us-east-1.amazonaws.com/fintech"
+    tag: "latest"
+    pullPolicy: IfNotPresent
+    pullSecrets: []
+  
+  aws:
+    region: us-east-1
+    irsa:
+      enabled: true
+  
+  security:
+    networkPolicy:
+      enabled: false
+    podSecurityContext:
+      runAsNonRoot: true
+      runAsUser: 1000
+      fsGroup: 1000
+    containerSecurityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop:
+          - ALL
+  
+  monitoring:
+    enabled: true
+    prometheus:
+      enabled: true
+      scrapeInterval: 30s
+    serviceMonitor:
+      enabled: true
+  
+  service:
+    type: ClusterIP
+    
+  ingress:
+    enabled: false
+    className: nginx
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# API Gateway
+# ═══════════════════════════════════════════════════════════════════════════════
+apiGateway:
+  enabled: true
+  replicaCount: 2
+  
+  image:
+    repository: api-gateway
+    tag: ""
+    pullPolicy: IfNotPresent
+  
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  
+  autoscaling:
+    enabled: false
+    
+  service:
+    type: ClusterIP
+    port: 8080
+    targetPort: 8080
+  
+  ingress:
+    enabled: false
+  
+  env: []
+  
+  secrets: []
+  
+  livenessProbe:
+    enabled: true
+    path: /actuator/health/liveness
+    initialDelaySeconds: 60
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  
+  readinessProbe:
+    enabled: true
+    path: /actuator/health/readiness
+    initialDelaySeconds: 30
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+  
+  networkPolicy:
+    enabled: false
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Auth Service
+# ═══════════════════════════════════════════════════════════════════════════════
+authService:
+  enabled: true
+  replicaCount: 2
+  
+  image:
+    repository: auth-service
+    tag: ""
+    pullPolicy: IfNotPresent
+  
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  
+  autoscaling:
+    enabled: false
+  
+  service:
+    type: ClusterIP
+    port: 8080
+  
+  database:
+    enabled: true
+    existingSecret: ""
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Payment Service (PCI-DSS Critical)
+# ═══════════════════════════════════════════════════════════════════════════════
+paymentService:
+  enabled: true
+  replicaCount: 3
+  
+  image:
+    repository: payment-service
+    tag: ""
+    pullPolicy: IfNotPresent
+  
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 2000m
+      memory: 4Gi
+  
+  autoscaling:
+    enabled: false
+  
+  podDisruptionBudget:
+    enabled: false
+  
+  service:
+    type: ClusterIP
+    port: 8080
+  
+  serviceAccount:
+    create: true
+    annotations: {}
+  
+  database:
+    enabled: true
+    
+  secrets:
+    - name: payment-service-secrets
+      type: ExternalSecret
+      
+  networkPolicy:
+    enabled: false
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Order Service
+# ═══════════════════════════════════════════════════════════════════════════════
+orderService:
+  enabled: true
+  replicaCount: 2
+  
+  image:
+    repository: order-service
+    tag: ""
+    pullPolicy: IfNotPresent
+  
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  
+  autoscaling:
+    enabled: false
+  
+  service:
+    type: ClusterIP
+    port: 8080
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Notification Service
+# ═══════════════════════════════════════════════════════════════════════════════
+notificationService:
+  enabled: true
+  replicaCount: 2
+  
+  image:
+    repository: notification-service
+    tag: ""
+    pullPolicy: IfNotPresent
+  
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  
+  autoscaling:
+    enabled: false
+  
+  service:
+    type: ClusterIP
+    port: 8080
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Subcharts Configuration
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# PostgreSQL
+postgresql:
+  enabled: false
+  auth:
+    existingSecret: ""
+  primary:
+    persistence:
+      enabled: true
+      storageClass: gp3
+      size: 100Gi
+
+# Redis
+redis:
+  enabled: false
+  architecture: replication
+  auth:
+    enabled: true
+    existingSecret: ""
+  master:
+    persistence:
+      enabled: true
+      storageClass: gp3
+      size: 20Gi
+  replica:
+    replicaCount: 2
+
+# Kafka
+kafka:
+  enabled: false
+  replicaCount: 3
+  persistence:
+    enabled: true
+    storageClass: gp3
+    size: 100Gi
+
+# Prometheus
+prometheus:
+  enabled: false
+
+# Ingress Nginx
+ingress-nginx:
+  enabled: false

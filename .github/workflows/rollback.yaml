@@ -1,0 +1,74 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# Manual Rollback Workflow
+# ═══════════════════════════════════════════════════════════════════════════════
+
+name: Rollback Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to rollback'
+        required: true
+        default: 'production'
+        type: choice
+        options:
+          - development
+          - staging
+          - production
+      revision:
+        description: 'Helm revision to rollback to (leave empty for previous)'
+        required: false
+        type: string
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    environment: ${{ github.event.inputs.environment }}
+    steps:
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup kubectl
+        run: |
+          aws eks update-kubeconfig --region ${{ env.AWS_REGION }} --name fintech-${{ github.event.inputs.environment }}-eks
+
+      - name: Get current revision
+        run: |
+          echo "Current Helm history:"
+          helm history fintech-platform -n fintech
+
+      - name: Rollback
+        run: |
+          if [ -z "${{ github.event.inputs.revision }}" ]; then
+            helm rollback fintech-platform -n fintech
+          else
+            helm rollback fintech-platform ${{ github.event.inputs.revision }} -n fintech
+          fi
+
+      - name: Verify rollback
+        run: |
+          kubectl rollout status deployment/api-gateway -n fintech --timeout=300s
+          kubectl rollout status deployment/payment-service -n fintech --timeout=300s
+          kubectl get pods -n fintech
+
+      - name: Notify Slack
+        uses: 8398a7/action-slack@v3
+        with:
+          status: ${{ job.status }}
+          channel: '#alerts'
+          text: |
+            Rollback to ${{ github.event.inputs.environment }} ${{ job.status }}
+            Revision: ${{ github.event.inputs.revision || 'previous' }}
+            Triggered by: ${{ github.actor }}
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}

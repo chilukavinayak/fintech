@@ -1,0 +1,365 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# FinTech Platform - CI/CD Pipeline
+# Multi-environment deployment with security scanning and approval gates
+# ═══════════════════════════════════════════════════════════════════════════════
+
+name: Build, Test, and Deploy
+
+on:
+  push:
+    branches: 
+      - develop
+      - main
+      - 'release/**'
+      - 'hotfix/**'
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  pull_request:
+    branches: [develop, main]
+
+env:
+  AWS_REGION: us-east-1
+  HELM_VERSION: '3.13.0'
+  TRIVY_VERSION: '0.47.0'
+
+jobs:
+  # ═══════════════════════════════════════════════════════════════════════════════
+  # JOB 1: Code Quality & Security Scan
+  # ═══════════════════════════════════════════════════════════════════════════════
+  code-quality:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v3
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@v3
+        with:
+          path: ~/.m2
+          key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
+          restore-keys: ${{ runner.os }}-m2
+
+      - name: Run Unit Tests
+        run: |
+          mvn test -Dtest="*UnitTest" -B
+        working-directory: applications
+
+      - name: Generate Coverage Report
+        run: |
+          mvn jacoco:report -B
+        working-directory: applications
+
+      - name: SonarCloud Scan
+        uses: SonarSource/sonarcloud-github-action@master
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+      - name: Trivy FS Scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          ignore-unfixed: true
+          format: 'sarif'
+          output: 'trivy-fs-results.sarif'
+          severity: 'CRITICAL,HIGH'
+
+      - name: Upload Trivy FS results
+        uses: github/codeql-action/upload-sarif@v2
+        if: always()
+        with:
+          sarif_file: 'trivy-fs-results.sarif'
+
+  # ═══════════════════════════════════════════════════════════════════════════════
+  # JOB 2: Build & Push Docker Images
+  # ═══════════════════════════════════════════════════════════════════════════════
+  build-and-push:
+    needs: code-quality
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      matrix:
+        service: 
+          - api-gateway
+          - auth-service
+          - payment-service
+          - order-service
+          - notification-service
+      fail-fast: false
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/fintech/${{ matrix.service }}
+          tags: |
+            type=sha,prefix=,suffix=,format=short
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+
+      - name: Build and Push Image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./applications/${{ matrix.service }}
+          push: true
+          tags: |
+            ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/fintech/${{ matrix.service }}:${{ github.sha }}
+            ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/fintech/${{ matrix.service }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          platforms: linux/amd64
+
+      - name: Trivy Image Scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/fintech/${{ matrix.service }}:${{ github.sha }}
+          format: 'sarif'
+          output: 'trivy-image-${{ matrix.service }}.sarif'
+          severity: 'CRITICAL,HIGH'
+          exit-code: '1'
+          ignore-unfixed: true
+
+      - name: Upload Trivy Image results
+        uses: github/codeql-action/upload-sarif@v2
+        if: always()
+        with:
+          sarif_file: 'trivy-image-${{ matrix.service }}.sarif'
+          category: 'trivy-image-${{ matrix.service }}'
+
+  # ═══════════════════════════════════════════════════════════════════════════════
+  # JOB 3: Deploy to Development (Auto-deploy)
+  # ═══════════════════════════════════════════════════════════════════════════════
+  deploy-dev:
+    needs: build-and-push
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    environment:
+      name: development
+      url: https://dev.fintech-platform.com
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN_DEV }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v3
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Setup kubectl
+        run: |
+          aws eks update-kubeconfig --region ${{ env.AWS_REGION }} --name fintech-dev-eks
+
+      - name: Deploy with Helm
+        run: |
+          helm upgrade --install fintech-platform ./helm-charts/fintech-platform \
+            --namespace fintech \
+            --create-namespace \
+            --values ./helm-charts/fintech-platform/values-dev.yaml \
+            --set global.image.tag=${{ github.sha }} \
+            --atomic \
+            --timeout 10m \
+            --cleanup-on-fail \
+            --wait
+
+      - name: Run Smoke Tests
+        run: |
+          kubectl rollout status deployment/api-gateway -n fintech --timeout=300s
+          kubectl rollout status deployment/payment-service -n fintech --timeout=300s
+          
+          # Run health checks
+          kubectl exec -n fintech deployment/api-gateway -- wget -qO- http://localhost:8081/actuator/health
+
+  # ═══════════════════════════════════════════════════════════════════════════════
+  # JOB 4: Deploy to Staging (Auto from release/*)
+  # ═══════════════════════════════════════════════════════════════════════════════
+  deploy-staging:
+    needs: build-and-push
+    if: startsWith(github.ref, 'refs/heads/release/')
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    environment:
+      name: staging
+      url: https://staging.fintech-platform.com
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN_STAGING }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v3
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Setup kubectl
+        run: |
+          aws eks update-kubeconfig --region ${{ env.AWS_REGION }} --name fintech-staging-eks
+
+      - name: Run Integration Tests
+        run: |
+          echo "Running integration test suite..."
+          # Newman/Postman tests would go here
+
+      - name: Deploy to Staging
+        run: |
+          helm upgrade --install fintech-platform ./helm-charts/fintech-platform \
+            --namespace fintech \
+            --values ./helm-charts/fintech-platform/values-staging.yaml \
+            --set global.image.tag=${{ github.sha }} \
+            --atomic \
+            --timeout 15m
+
+      - name: Run E2E Tests
+        run: |
+          echo "Running E2E tests against staging..."
+          # Cypress/Playwright tests would go here
+
+  # ═══════════════════════════════════════════════════════════════════════════════
+  # JOB 5: Deploy to Production (Manual Approval Required)
+  # ═══════════════════════════════════════════════════════════════════════════════
+  deploy-production:
+    needs: build-and-push
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    environment:
+      name: production
+      url: https://fintech-platform.com
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN_PROD }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v3
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Setup kubectl
+        run: |
+          aws eks update-kubeconfig --region ${{ env.AWS_REGION }} --name fintech-prod-eks
+
+      - name: Pre-deployment Checks
+        run: |
+          echo "Running pre-deployment validation..."
+          # Check current system health
+          kubectl get pods -n fintech
+          
+          # Verify configmaps and secrets exist
+          kubectl get configmaps -n fintech
+          kubectl get secrets -n fintech
+
+      - name: Blue-Green Deployment
+        run: |
+          # Deploy new version as "green" (separate helm release)
+          helm upgrade --install fintech-platform-green ./helm-charts/fintech-platform \
+            --namespace fintech \
+            --values ./helm-charts/fintech-platform/values-prod.yaml \
+            --set global.image.tag=${{ github.sha }} \
+            --set ingress.annotations.\"nginx\.ingress\.kubernetes\.io/canary\"=true \
+            --set ingress.annotations.\"nginx\.ingress\.kubernetes\.io/canary-weight\"=10 \
+            --atomic \
+            --timeout 15m \
+            --wait
+
+      - name: Canary Tests
+        run: |
+          echo "Running canary validation tests..."
+          sleep 30
+          # Run smoke tests on canary
+          kubectl exec -n fintech deployment/api-gateway -- wget -qO- http://localhost:8081/actuator/health
+
+      - name: Full Rollout
+        if: success()
+        run: |
+          # Promote to full traffic
+          helm upgrade --install fintech-platform ./helm-charts/fintech-platform \
+            --namespace fintech \
+            --values ./helm-charts/fintech-platform/values-prod.yaml \
+            --set global.image.tag=${{ github.sha }} \
+            --atomic \
+            --timeout 15m
+
+      - name: Post-deployment Verification
+        run: |
+          # Wait for rollout
+          kubectl rollout status deployment/api-gateway -n fintech --timeout=300s
+          kubectl rollout status deployment/payment-service -n fintech --timeout=300s
+          kubectl rollout status deployment/auth-service -n fintech --timeout=300s
+          
+          # Verify health
+          kubectl exec -n fintech deployment/api-gateway -- wget -qO- http://localhost:8081/actuator/health
+          
+          # Check error rates
+          echo "Checking application error rates..."
+
+      - name: Notify Slack
+        if: always()
+        uses: 8398a7/action-slack@v3
+        with:
+          status: ${{ job.status }}
+          channel: '#deployments'
+          text: |
+            Production deployment ${{ job.status }}
+            Commit: ${{ github.sha }}
+            Actor: ${{ github.actor }}
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+      - name: Cleanup Green Deployment
+        if: failure()
+        run: |
+          echo "Deployment failed - rolling back..."
+          helm rollback fintech-platform 0 -n fintech

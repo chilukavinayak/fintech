@@ -1,0 +1,349 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# FinTech Platform - PRODUCTION VALUES
+# ═══════════════════════════════════════════════════════════════════════════════
+
+global:
+  environment: production
+  
+  image:
+    registry: "123456789.dkr.ecr.us-east-1.amazonaws.com/fintech"
+    tag: "v2.5.1"
+    pullPolicy: Always
+  
+  security:
+    networkPolicy:
+      enabled: true
+    podSecurityContext:
+      runAsNonRoot: true
+      runAsUser: 1000
+      fsGroup: 1000
+    containerSecurityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      runAsNonRoot: true
+      capabilities:
+        drop:
+          - ALL
+  
+  monitoring:
+    enabled: true
+    prometheus:
+      enabled: true
+    serviceMonitor:
+      enabled: true
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# API Gateway - Production
+# ═══════════════════════════════════════════════════════════════════════════════
+apiGateway:
+  replicaCount: 5
+  
+  image:
+    tag: ""
+  
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 2000m
+      memory: 4Gi
+  
+  autoscaling:
+    enabled: true
+    minReplicas: 5
+    maxReplicas: 30
+    targetCPUUtilizationPercentage: 70
+    targetMemoryUtilizationPercentage: 80
+    behavior:
+      scaleUp:
+        stabilizationWindowSeconds: 60
+        policies:
+          - type: Percent
+            value: 100
+            periodSeconds: 15
+      scaleDown:
+        stabilizationWindowSeconds: 300
+        policies:
+          - type: Percent
+            value: 10
+            periodSeconds: 60
+  
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 3
+  
+  service:
+    type: ClusterIP
+    port: 8080
+    targetPort: 8080
+  
+  ingress:
+    enabled: true
+    className: nginx
+    annotations:
+      nginx.ingress.kubernetes.io/ssl-redirect: "true"
+      nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+      nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+      nginx.ingress.kubernetes.io/proxy-connect-timeout: "5"
+      nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
+      nginx.ingress.kubernetes.io/proxy-send-timeout: "60"
+      nginx.ingress.kubernetes.io/rate-limit: "1000"
+      nginx.ingress.kubernetes.io/rate-limit-window: "1m"
+      cert-manager.io/cluster-issuer: "letsencrypt-prod"
+      nginx.ingress.kubernetes.io/cors-allow-origin: "https://fintech-platform.com, https://admin.fintech-platform.com"
+      nginx.ingress.kubernetes.io/cors-allow-methods: "GET, POST, PUT, DELETE, OPTIONS"
+      nginx.ingress.kubernetes.io/cors-allow-headers: "Authorization, Content-Type, X-Request-ID"
+      nginx.ingress.kubernetes.io/cors-allow-credentials: "true"
+    hosts:
+      - host: api.fintech-platform.com
+        paths:
+          - path: /
+            pathType: Prefix
+    tls:
+      - secretName: api-tls-secret
+        hosts:
+          - api.fintech-platform.com
+  
+  env:
+    - name: SPRING_PROFILES_ACTIVE
+      value: "prod"
+    - name: REDIS_HOST
+      value: "redis-master.fintech.svc.cluster.local"
+    - name: REDIS_PORT
+      value: "6379"
+    - name: KAFKA_BOOTSTRAP_SERVERS
+      value: "kafka.fintech.svc.cluster.local:9092"
+    - name: LOG_LEVEL
+      value: "INFO"
+    - name: JVM_OPTS
+      value: "-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -XX:+UseG1GC"
+  
+  livenessProbe:
+    enabled: true
+    path: /actuator/health/liveness
+    initialDelaySeconds: 60
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  
+  readinessProbe:
+    enabled: true
+    path: /actuator/health/readiness
+    initialDelaySeconds: 30
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+  
+  networkPolicy:
+    enabled: true
+    ingress:
+      - from:
+          - namespaceSelector:
+              matchLabels:
+                name: ingress-nginx
+        ports:
+          - protocol: TCP
+            port: 8080
+    egress:
+      - to:
+          - podSelector:
+              matchLabels:
+                app: redis
+        ports:
+          - protocol: TCP
+            port: 6379
+      - to:
+          - podSelector:
+              matchLabels:
+                app: kafka
+        ports:
+          - protocol: TCP
+            port: 9092
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Payment Service - Production (PCI-DSS Critical)
+# ═══════════════════════════════════════════════════════════════════════════════
+paymentService:
+  replicaCount: 5
+  
+  image:
+    tag: ""
+  
+  resources:
+    requests:
+      cpu: 1000m
+      memory: 2Gi
+    limits:
+      cpu: 4000m
+      memory: 8Gi
+  
+  autoscaling:
+    enabled: true
+    minReplicas: 5
+    maxReplicas: 50
+    targetCPUUtilizationPercentage: 70
+    targetMemoryUtilizationPercentage: 80
+  
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 3
+  
+  service:
+    type: ClusterIP
+    port: 8080
+  
+  serviceAccount:
+    create: true
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::123456789:role/payment-service-prod
+  
+  database:
+    enabled: true
+    host: "fintech-postgres-prod.cluster-xxx.us-east-1.rds.amazonaws.com"
+    port: 5432
+    name: "payment"
+    existingSecret: "payment-db-credentials"
+    pool:
+      minSize: 10
+      maxSize: 50
+  
+  secrets:
+    - name: payment-service-secrets
+      type: ExternalSecret
+      provider: aws-secrets-manager
+      remoteRef:
+        key: prod/payment-service
+  
+  env:
+    - name: SPRING_PROFILES_ACTIVE
+      value: "prod"
+    - name: STRIPE_API_KEY_SECRET_NAME
+      value: "prod/payment-service/stripe"
+    - name: PAYMENT_MAX_AMOUNT
+      value: "100000"
+    - name: PAYMENT_LOCK_TIMEOUT_SECONDS
+      value: "30"
+    - name: LOG_LEVEL
+      value: "WARN"
+  
+  networkPolicy:
+    enabled: true
+    ingress:
+      # Only from API Gateway
+      - from:
+          - podSelector:
+              matchLabels:
+                app: api-gateway
+        ports:
+          - protocol: TCP
+            port: 8080
+      # Only from Order Service (for callbacks)
+      - from:
+          - podSelector:
+              matchLabels:
+                app: order-service
+        ports:
+          - protocol: TCP
+            port: 8080
+    egress:
+      # To RDS
+      - to:
+          - ipBlock:
+              cidr: 10.0.21.0/24  # Data subnet
+        ports:
+          - protocol: TCP
+            port: 5432
+      # To Redis
+      - to:
+          - podSelector:
+              matchLabels:
+                app: redis-master
+        ports:
+          - protocol: TCP
+            port: 6379
+      # To Kafka
+      - to:
+          - podSelector:
+              matchLabels:
+                app: kafka
+        ports:
+          - protocol: TCP
+            port: 9092
+      # To AWS Secrets Manager (via VPC Endpoint)
+      - to:
+          - ipBlock:
+              cidr: 10.0.0.0/16
+        ports:
+          - protocol: TCP
+            port: 443
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Auth Service - Production
+# ═══════════════════════════════════════════════════════════════════════════════
+authService:
+  replicaCount: 5
+  
+  image:
+    tag: ""
+  
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 2000m
+      memory: 4Gi
+  
+  autoscaling:
+    enabled: true
+    minReplicas: 5
+    maxReplicas: 20
+  
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 3
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Order Service - Production
+# ═══════════════════════════════════════════════════════════════════════════════
+orderService:
+  replicaCount: 5
+  
+  image:
+    tag: ""
+  
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 2000m
+      memory: 4Gi
+  
+  autoscaling:
+    enabled: true
+    minReplicas: 5
+    maxReplicas: 30
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Notification Service - Production
+# ═══════════════════════════════════════════════════════════════════════════════
+notificationService:
+  replicaCount: 3
+  
+  image:
+    tag: ""
+  
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 2Gi
+  
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 20

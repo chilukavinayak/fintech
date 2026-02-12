@@ -1,0 +1,341 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# API Gateway Configuration
+# URLs are externalized for environment-specific configuration
+# ═══════════════════════════════════════════════════════════════════════════════
+
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: api-gateway
+  
+  cloud:
+    gateway:
+      discovery:
+        locator:
+          enabled: ${DISCOVERY_ENABLED:true}
+          lower-case-service-id: true
+      httpclient:
+        connect-timeout: ${HTTP_CONNECT_TIMEOUT:5000}
+        response-timeout: ${HTTP_RESPONSE_TIMEOUT:10s}
+        pool:
+          type: elastic
+          max-connections: ${HTTP_MAX_CONNECTIONS:1000}
+          max-idle-time: ${HTTP_MAX_IDLE_TIME:10s}
+      default-filters:
+        - DedupeResponseHeader=Access-Control-Allow-Credentials Access-Control-Allow-Origin
+        - AddRequestHeader=X-Request-Source, API-Gateway
+        - AddRequestHeader=X-Request-ID, ${random.UUID}
+  
+    kubernetes:
+      discovery:
+        enabled: ${K8S_DISCOVERY_ENABLED:false}
+        namespace: ${K8S_NAMESPACE:default}
+      config:
+        enabled: ${K8S_CONFIG_ENABLED:false}
+        namespace: ${K8S_NAMESPACE:default}
+        sources:
+          - name: ${spring.application.name}
+      reload:
+        enabled: ${K8S_RELOAD_ENABLED:false}
+        mode: polling
+        period: 5000
+  
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: ${REDIS_DATABASE:0}
+      timeout: ${REDIS_TIMEOUT:2000ms}
+      ssl:
+        enabled: ${REDIS_SSL_ENABLED:false}
+      lettuce:
+        pool:
+          max-active: ${REDIS_POOL_MAX_ACTIVE:50}
+          max-idle: ${REDIS_POOL_MAX_IDLE:25}
+          min-idle: ${REDIS_POOL_MIN_IDLE:5}
+
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${JWT_ISSUER_URI:http://localhost:8081}
+          jwk-set-uri: ${JWT_JWK_SET_URI:http://localhost:8081/.well-known/jwks.json}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Service URLs (Override per environment)
+# ═══════════════════════════════════════════════════════════════════════════════
+services:
+  auth:
+    url: ${AUTH_SERVICE_URL:http://localhost:8081}
+  payment:
+    url: ${PAYMENT_SERVICE_URL:http://localhost:8082}
+  order:
+    url: ${ORDER_SERVICE_URL:http://localhost:8083}
+  notification:
+    url: ${NOTIFICATION_SERVICE_URL:http://localhost:8084}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Resilience4j Configuration
+# ═══════════════════════════════════════════════════════════════════════════════
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        slidingWindowSize: ${CB_SLIDING_WINDOW:10}
+        failureRateThreshold: ${CB_FAILURE_RATE:50}
+        waitDurationInOpenState: ${CB_WAIT_DURATION:10000}
+        permittedNumberOfCallsInHalfOpenState: ${CB_PERMITTED_CALLS:3}
+        slowCallRateThreshold: ${CB_SLOW_CALL_RATE:80}
+        slowCallDurationThreshold: ${CB_SLOW_CALL_DURATION:5s}
+        automaticTransitionFromOpenToHalfOpenEnabled: true
+    instances:
+      authCircuitBreaker:
+        baseConfig: default
+      paymentCircuitBreaker:
+        baseConfig: default
+        failureRateThreshold: 30
+        waitDurationInOpenState: 30000
+      orderCircuitBreaker:
+        baseConfig: default
+  timelimiter:
+    configs:
+      default:
+        timeoutDuration: ${TIMEOUT_DURATION:10s}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Rate Limiting Configuration
+# ═══════════════════════════════════════════════════════════════════════════════
+ratelimit:
+  default:
+    replenish-rate: ${RATE_LIMIT_REPLENISH:100}
+    burst-capacity: ${RATE_LIMIT_BURST:200}
+  payment:
+    replenish-rate: ${PAYMENT_RATE_LIMIT:20}
+    burst-capacity: ${PAYMENT_RATE_LIMIT_BURST:50}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Management & Actuator
+# ═══════════════════════════════════════════════════════════════════════════════
+management:
+  server:
+    port: ${MANAGEMENT_PORT:8081}
+  endpoints:
+    web:
+      exposure:
+        include: ${ACTUATOR_ENDPOINTS:health,info,prometheus,metrics,gateway}
+      base-path: /actuator
+  endpoint:
+    health:
+      show-details: ${HEALTH_SHOW_DETAILS:when_authorized}
+      show-components: always
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db,redis
+        liveness:
+          include: livenessState
+    metrics:
+      enabled: true
+    prometheus:
+      enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+      slo:
+        http.server.requests: 50ms,100ms,200ms,500ms,1s,5s
+    export:
+      prometheus:
+        enabled: true
+  tracing:
+    sampling:
+      probability: ${TRACE_SAMPLING_RATE:1.0}
+    propagation:
+      type: w3c
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Logging Configuration
+# ═══════════════════════════════════════════════════════════════════════════════
+logging:
+  level:
+    root: ${LOG_LEVEL_ROOT:INFO}
+    com.fintech.gateway: ${LOG_LEVEL_APP:DEBUG}
+    org.springframework.cloud.gateway: ${LOG_LEVEL_GATEWAY:INFO}
+    org.springframework.security: ${LOG_LEVEL_SECURITY:INFO}
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] [%X{correlationId}] %-5level %logger{36} - %msg%n"
+
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# LOCAL PROFILE (Development on local machine)
+# ═══════════════════════════════════════════════════════════════════════════════
+spring:
+  config:
+    activate:
+      on-profile: local
+  cloud:
+    kubernetes:
+      discovery:
+        enabled: false
+      config:
+        enabled: false
+    gateway:
+      routes:
+        - id: auth-service
+          uri: http://localhost:8081
+          predicates:
+            - Path=/api/v1/auth/**, /oauth2/**, /login/**
+        - id: payment-service
+          uri: http://localhost:8082
+          predicates:
+            - Path=/api/v1/payments/**
+        - id: order-service
+          uri: http://localhost:8083
+          predicates:
+            - Path=/api/v1/orders/**
+
+services:
+  auth:
+    url: http://localhost:8081
+  payment:
+    url: http://localhost:8082
+  order:
+    url: http://localhost:8083
+  notification:
+    url: http://localhost:8084
+
+logging:
+  level:
+    root: DEBUG
+    com.fintech.gateway: DEBUG
+
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# DOCKER PROFILE (Local Docker Compose)
+# ═══════════════════════════════════════════════════════════════════════════════
+spring:
+  config:
+    activate:
+      on-profile: docker
+  cloud:
+    kubernetes:
+      discovery:
+        enabled: false
+    gateway:
+      routes:
+        - id: auth-service
+          uri: http://auth-service:8080
+          predicates:
+            - Path=/api/v1/auth/**, /oauth2/**
+        - id: payment-service
+          uri: http://payment-service:8080
+          predicates:
+            - Path=/api/v1/payments/**
+        - id: order-service
+          uri: http://order-service:8080
+          predicates:
+            - Path=/api/v1/orders/**
+        - id: notification-service
+          uri: http://notification-service:8080
+          predicates:
+            - Path=/api/v1/notifications/**
+
+services:
+  auth:
+    url: http://auth-service:8080
+  payment:
+    url: http://payment-service:8080
+  order:
+    url: http://order-service:8080
+  notification:
+    url: http://notification-service:8080
+
+redis:
+  host: redis
+
+logging:
+  level:
+    root: INFO
+
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# K8S-LOCAL PROFILE (Minikube/Kind/Docker Desktop)
+# ═══════════════════════════════════════════════════════════════════════════════
+spring:
+  config:
+    activate:
+      on-profile: k8s-local
+  cloud:
+    kubernetes:
+      discovery:
+        enabled: true
+        namespace: fintech-local
+      config:
+        enabled: true
+        namespace: fintech-local
+      reload:
+        enabled: true
+
+services:
+  auth:
+    url: http://auth-service.fintech-local.svc.cluster.local:8080
+  payment:
+    url: http://payment-service.fintech-local.svc.cluster.local:8080
+  order:
+    url: http://order-service.fintech-local.svc.cluster.local:8080
+  notification:
+    url: http://notification-service.fintech-local.svc.cluster.local:8080
+
+redis:
+  host: redis-master.fintech-local.svc.cluster.local
+
+logging:
+  level:
+    root: INFO
+
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# PRODUCTION PROFILE (AWS EKS)
+# ═══════════════════════════════════════════════════════════════════════════════
+spring:
+  config:
+    activate:
+      on-profile: prod
+  cloud:
+    kubernetes:
+      discovery:
+        enabled: true
+        namespace: fintech
+      config:
+        enabled: true
+        namespace: fintech
+      reload:
+        enabled: true
+        mode: polling
+        period: 5000
+
+services:
+  auth:
+    url: http://auth-service.fintech.svc.cluster.local:8080
+  payment:
+    url: http://payment-service.fintech.svc.cluster.local:8080
+  order:
+    url: http://order-service.fintech.svc.cluster.local:8080
+  notification:
+    url: http://notification-service.fintech.svc.cluster.local:8080
+
+redis:
+  host: ${REDIS_HOST:redis-master.fintech.svc.cluster.local}
+  port: ${REDIS_PORT:6379}
+  password: ${REDIS_PASSWORD:}
+
+logging:
+  level:
+    root: WARN
+    com.fintech.gateway: INFO

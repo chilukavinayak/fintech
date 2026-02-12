@@ -1,0 +1,77 @@
+{{/* API Gateway Deployment */}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fintech-platform.fullname" . }}-api-gateway
+  labels:
+    app: api-gateway
+    {{- include "fintech-platform.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.apiGateway.autoscaling.enabled }}
+  replicas: {{ .Values.apiGateway.replicaCount }}
+  {{- end }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 2
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: api-gateway
+      {{- include "fintech-platform.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8081"
+        prometheus.io/path: "/actuator/prometheus"
+      labels:
+        app: api-gateway
+        {{- include "fintech-platform.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "fintech-platform.serviceAccountName" . }}
+      securityContext:
+        {{- include "fintech-platform.securityContext" . | nindent 8 }}
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: api-gateway
+          image: "{{ .Values.global.image.registry }}/{{ .Values.apiGateway.image.repository }}:{{ .Values.apiGateway.image.tag | default .Values.global.image.tag }}"
+          imagePullPolicy: {{ .Values.apiGateway.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: management
+              containerPort: 8081
+              protocol: TCP
+          env:
+            {{- include "fintech-platform.commonEnv" . | nindent 12 }}
+            {{- with .Values.apiGateway.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            {{- include "fintech-platform.containerSecurityContext" . | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: {{ .Values.apiGateway.livenessProbe.path }}
+              port: management
+            initialDelaySeconds: {{ .Values.apiGateway.livenessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.apiGateway.livenessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.apiGateway.livenessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.apiGateway.livenessProbe.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: {{ .Values.apiGateway.readinessProbe.path }}
+              port: management
+            initialDelaySeconds: {{ .Values.apiGateway.readinessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.apiGateway.readinessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.apiGateway.readinessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.apiGateway.readinessProbe.failureThreshold }}
+          resources:
+            {{- toYaml .Values.apiGateway.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

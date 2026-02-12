@@ -1,0 +1,221 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# LOCAL DEVELOPMENT VALUES
+# For Minikube, Kind, Docker Desktop, or local K8s clusters
+# ═══════════════════════════════════════════════════════════════════════════════
+
+global:
+  environment: local
+  
+  image:
+    registry: "localhost:5000"  # Local registry or loaded images
+    tag: "latest"
+    pullPolicy: IfNotPresent  # Use local images
+  
+  security:
+    networkPolicy:
+      enabled: false  # Disable for local dev
+    podSecurityContext:
+      runAsNonRoot: false  # Allow root for local dev
+      runAsUser: 0
+      fsGroup: 0
+    containerSecurityContext:
+      allowPrivilegeEscalation: true
+      readOnlyRootFilesystem: false
+  
+  monitoring:
+    enabled: false  # Disable heavy monitoring for local
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# API Gateway - Local
+# ═══════════════════════════════════════════════════════════════════════════════
+apiGateway:
+  replicaCount: 1
+  
+  image:
+    tag: ""
+  
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  
+  autoscaling:
+    enabled: false
+  
+  service:
+    type: NodePort  # Expose via NodePort for local access
+    port: 8080
+    nodePort: 30080  # Access via localhost:30080
+  
+  ingress:
+    enabled: false  # Use NodePort for local
+  
+  env:
+    - name: SPRING_PROFILES_ACTIVE
+      value: "k8s-local"
+    - name: REDIS_HOST
+      value: "redis-master"
+    - name: LOG_LEVEL
+      value: "DEBUG"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Payment Service - Local
+# ═══════════════════════════════════════════════════════════════════════════════
+paymentService:
+  replicaCount: 1
+  
+  image:
+    tag: ""
+  
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  
+  autoscaling:
+    enabled: false
+  
+  service:
+    type: ClusterIP
+    port: 8080
+  
+  database:
+    enabled: true
+    host: "postgresql"
+    port: 5432
+    name: "payment"
+    username: "postgres"
+    password: "postgres"
+    existingSecret: ""
+  
+  env:
+    - name: SPRING_PROFILES_ACTIVE
+      value: "k8s-local"
+    - name: STRIPE_API_KEY
+      value: "sk_test_dummy_key_for_local"  # Use test keys only!
+    - name: PAYMENT_MAX_AMOUNT
+      value: "10000"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Auth Service - Local
+# ═══════════════════════════════════════════════════════════════════════════════
+authService:
+  replicaCount: 1
+  
+  image:
+    tag: ""
+  
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  
+  database:
+    enabled: true
+    host: "postgresql"
+    username: "postgres"
+    password: "postgres"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Order Service - Local
+# ═══════════════════════════════════════════════════════════════════════════════
+orderService:
+  replicaCount: 1
+  
+  image:
+    tag: ""
+  
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Notification Service - Local
+# ═══════════════════════════════════════════════════════════════════════════════
+notificationService:
+  replicaCount: 1
+  
+  image:
+    tag: ""
+  
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Subcharts - Local (Simplified)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# PostgreSQL - Single instance for local
+postgresql:
+  enabled: true
+  auth:
+    postgresPassword: "postgres"
+    username: "fintech"
+    password: "fintech"
+    database: "fintech"
+  primary:
+    persistence:
+      enabled: true
+      storageClass: "standard"  # Default for minikube/kind
+      size: 1Gi
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+
+# Redis - Single instance for local
+redis:
+  enabled: true
+  architecture: standalone  # Single node for local
+  auth:
+    enabled: false
+  master:
+    persistence:
+      enabled: true
+      storageClass: "standard"
+      size: 512Mi
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+
+# Kafka - Single broker for local (minimal resources)
+kafka:
+  enabled: true
+  replicaCount: 1  # Single broker for local
+  offsetsTopicReplicationFactor: 1
+  transactionStateLogReplicationFactor: 1
+  transactionStateLogMinIsr: 1
+  persistence:
+    enabled: true
+    storageClass: "standard"
+    size: 1Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+
+# Disable heavy monitoring for local
+prometheus:
+  enabled: false
+
+ingress-nginx:
+  enabled: false
